@@ -45,7 +45,7 @@ static void flush_line(uint32_t i) {
 	struct run* r = &runs[i];
 
 	if(r->line_len) {
-		log_note("%s: %.*s", ng_name(map, i), (int)r->line_len, r->line);
+		log_note("%s: %.*s", ng_name(map, i), (int)r->line_len, outs[i].line);
 	}
 
 	r->line_len = 0;
@@ -53,19 +53,20 @@ static void flush_line(uint32_t i) {
 
 static void absorb(uint32_t i, const char* buf, size_t len) {
 	struct run* r = &runs[i];
+	struct run_out* o = &outs[i];
 
 	if(len >= TAIL_CAP) {
-		memcpy(r->tail, buf + len - TAIL_CAP, TAIL_CAP);
+		memcpy(o->tail, buf + len - TAIL_CAP, TAIL_CAP);
 		r->tail_len = TAIL_CAP;
 	} else {
 		if(r->tail_len + len > TAIL_CAP) {
 			size_t keep = TAIL_CAP - len;
 
-			memmove(r->tail, r->tail + r->tail_len - keep, keep);
+			memmove(o->tail, o->tail + r->tail_len - keep, keep);
 			r->tail_len = (uint16_t)keep;
 		}
 
-		memcpy(r->tail + r->tail_len, buf, len);
+		memcpy(o->tail + r->tail_len, buf, len);
 		r->tail_len += (uint16_t)len;
 	}
 
@@ -85,7 +86,7 @@ static void absorb(uint32_t i, const char* buf, size_t len) {
 				take = seg;
 			}
 
-			memcpy(r->line + r->line_len, buf + k, take);
+			memcpy(o->line + r->line_len, buf + k, take);
 			r->line_len += (uint16_t)take;
 			k += take;
 			seg -= take;
@@ -150,7 +151,7 @@ void drain_notify(uint32_t i, uint8_t chunks) {
 		ssize_t k = read(r->ntf_fd, buf, sizeof(buf));
 
 		if(k > 0) {
-			if(r->starting && !r->timedout && !r->hup && memchr(buf, '\n', (size_t)k)) {
+			if(r->starting && !r->hup && memchr(buf, '\n', (size_t)k)) {
 				int64_t ms = now_ms() - r->started;
 
 				r->starting = 0;
@@ -179,8 +180,12 @@ void drain_notify(uint32_t i, uint8_t chunks) {
 		}
 
 		if(r->pid > 0) {
-			r->hup = 1;
-			signal_group(i, SIGKILL);
+			// a service that is being stopped closes it on its way out and keeps its stop-timeout
+			if(!want[i]) {
+				r->hup = 1;
+				signal_group(i, SIGKILL);
+			}
+
 			return;
 		}
 
@@ -206,7 +211,8 @@ void drain_exec(uint32_t i) {
 
 		close(r->ntf_fd);
 		r->ntf_fd = -1;
-		if(k > 0 || !r->starting) {
+		// SIGTERM ends a child that has not reached execve, and its pipe closes all the same
+		if(k > 0 || !r->starting || want[i]) {
 			return;
 		}
 

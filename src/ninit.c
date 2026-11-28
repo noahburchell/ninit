@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -47,6 +48,7 @@ uint8_t* up;
 uint8_t* want;
 uint16_t* unmet;
 struct run* runs;
+struct run_out* outs;
 uint32_t* live;
 uint32_t n_live;
 uint32_t* queue;
@@ -75,7 +77,7 @@ static int64_t live_due(int64_t now) {
 			best = ms_sooner(best, ms_until(r->restart_at, now));
 		}
 
-		if(r->starting && !r->timedout) {
+		if(r->starting) {
 			best = ms_sooner(best, ms_until(r->started + ng_start_ms(map, live[k]), now));
 		}
 
@@ -133,6 +135,15 @@ static void start_graph(void) {
 	live = calloc(n_svc, sizeof(*live));
 	queue = calloc(n_svc, sizeof(*queue));
 
+	// fork skips this mapping, so a spawn does not copy page tables for the output of every service,
+	// and a service that writes nothing never touches its pages
+	outs = mmap(NULL, (size_t)n_svc * sizeof(*outs), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if(outs == MAP_FAILED) {
+		outs = NULL;
+	} else {
+		madvise(outs, (size_t)n_svc * sizeof(*outs), MADV_DONTFORK);
+	}
+
 	for(pid_mask = 64; pid_mask < 4 * n_svc; pid_mask *= 2)
 		;
 	pid_key = calloc(pid_mask, sizeof(*pid_key));
@@ -146,7 +157,7 @@ static void start_graph(void) {
 	}
 
 	if(!state || !up || !want || !released || !rqueue || !unmet || !runs
-	   || !live || !queue) {
+	   || !outs || !live || !queue) {
 		n_svc = 0;
 		n_pending = 0;
 		fail_emergency_shell("boot: out of memory before starting any service");
@@ -226,7 +237,7 @@ int main(int argc, char** argv) {
 	seed_dev();
 	cgroup_init();
 
-	// keep it off the oom victim list
+	// keeps the init of a container off the oom victim list
 	ninit_oom_score_adj(STR("-1000\n"));
 
 	null_fd = open("/dev/null", O_RDWR | O_CLOEXEC | O_NOCTTY);

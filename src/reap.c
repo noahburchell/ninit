@@ -28,8 +28,8 @@ static uint16_t retry_delay_ms(uint32_t i) {
 	return d < RETRY_MIN_MS ? RETRY_MIN_MS : d;
 }
 
-static str tail_of(const struct run* r) {
-	return (str){ r->tail, r->tail_len };
+static str tail_of(uint32_t i) {
+	return (str){ outs[i].tail, runs[i].tail_len };
 }
 
 static void fail_apply(uint32_t i, enum fail_act act) {
@@ -61,7 +61,7 @@ void service_failed(uint32_t i, int status) {
 		r->attempt++;
 	}
 
-	act = fail_service(map, i, status, r->attempt, ng_start_tries(map, i), tail_of(r));
+	act = fail_service(map, i, status, r->attempt, ng_start_tries(map, i), tail_of(i));
 	if(act != FAIL_RETRY) {
 		fail_apply(i, act);
 		return;
@@ -78,7 +78,7 @@ void service_failed(uint32_t i, int status) {
 static void give_up(uint32_t i, int status) {
 	uint8_t tries = ng_start_tries(map, i);
 
-	fail_apply(i, fail_service(map, i, status, tries, tries, tail_of(&runs[i])));
+	fail_apply(i, fail_service(map, i, status, tries, tries, tail_of(i)));
 }
 
 // an instance that never became ready was not up, so it neither resets the delay nor counts as up
@@ -117,7 +117,7 @@ static void restart_schedule(uint32_t i, int status, bool was_up) {
 	}
 
 	if(first && r->tail_len) {
-		log_raw(LOG_WARN, tail_of(r));
+		log_raw(LOG_WARN, tail_of(i));
 	}
 }
 
@@ -263,7 +263,7 @@ static void child_exited(uint32_t i, int status) {
 			kill_group(i);
 			drain_out(i, DRAIN_FINAL_CHUNKS, false);
 			if(r->tail_len) {
-				log_raw(LOG_WARN, tail_of(r));
+				log_raw(LOG_WARN, tail_of(i));
 			}
 
 			close_fds(i);
@@ -315,6 +315,21 @@ static void stale_reaped(uint32_t i, pid_t pid) {
 	if(r->restart_at && r->stale_hold) {
 		r->restart_at = now_ms() + retry_delay_ms(i);
 		r->stale_hold = 0;
+	}
+
+	// a stop that gave up, a start that was refused and resume each leave it waiting on this pid alone
+	if(!shutting_down && r->pid <= 0 && !r->restart_at) {
+		if(want[i]) {
+			go_down(i);
+		}
+
+		if(state[i] == NG_ST_RUNNING) {
+			svc_mark_pending(i);
+		}
+
+		if(state[i] == NG_ST_PENDING) {
+			svc_try_start(i);
+		}
 	}
 
 	maybe_free(i);

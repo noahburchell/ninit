@@ -78,17 +78,18 @@ ninit is packaged in the nburch overlay:
    emaint sync --repo nburch
    emerge --ask sys-apps/ninit
 
-========  ========================================
-use flag  effect
-========  ========================================
-hardened  ``--enable-hardened``
-quiet     ``--enable-quiet``
-sulogin   ``--with-sulogin``
-busybox   ``--with-busybox``
-debug     ``--enable-debug``
-power     the power group may shut down, see `7.3`_. on by default
-tools     ``make tools-install``, see `7.3`_. on by default
-========  ========================================
+=========  ========================================
+use flag   effect
+=========  ========================================
+hardened   ``--enable-hardened``
+quiet      ``--enable-quiet``
+sulogin    ``--with-sulogin``
+busybox    ``--with-busybox``
+container  ``--enable-container``
+debug      ``--enable-debug``
+power      the power group may shut down, see `7.3`_. on by default
+tools      ``make tools-install``, see `7.3`_. on by default
+=========  ========================================
 
 CFLAGS and LDFLAGS from make.conf are used as described in `2.2`_. continue at `2.5`_
 
@@ -136,6 +137,7 @@ option                           effect
 ===============================  ========================================
 ``--enable-hardened``            ``_FORTIFY_SOURCE=3``, ``-fcf-protection=full`` on x86 or ``-mbranch-protection=standard`` on arm64, ``-ftrivial-auto-var-init=zero``, ``-fstrict-flex-arrays=3``, ``-fno-delete-null-pointer-checks`` and ``-fno-strict-overflow``
 ``--enable-quiet``               only WARN and FAIL lines are printed on the console. ninitctl log is unaffected
+``--enable-container``           for ninit as the init of a container or other pid namespace, which the oom killer may select. ninit sets its own oom_score_adj to -1000 and that of everything it starts to 0. the init of the machine is never selected and needs neither
 ``--with-sulogin``               run sulogin in front of the emergency shell, see `8`_
 ``--with-busybox[=PATH]``        try PATH before /bin/sh for the emergency shell. PATH defaults to /bin/busybox
 ``--with-shutdown-group=GROUP``  install ninit-shutdown as root:GROUP, mode 0710, with the cap_kill file capability, or setuid root where setcap is not found, see `7.3`_
@@ -300,7 +302,7 @@ deps is set on the prerequisite and defines what its dependents require of it:
 deps    meaning
 ======  ========================================
 uptime  dependents may start only while this service is up. while it is down they cannot be started or restarted, and targets that depend on it are down
-order   dependents may start once this service has been ready once. later exits do not affect them
+order   dependents may start once this service has been ready once. later exits and failed starts do not affect them
 ======  ========================================
 
 a dependent that is already running is never stopped because a prerequisite went down
@@ -325,6 +327,8 @@ shell   as stop, and the emergency shell is started, see `8`_
 the default is stop for a service with dependents and warn for one without. onfail: warn on a service with dependents fails the build
 
 onfail applies only to starting. an exit after the service has been ready is handled as described in `3.7`_
+
+the dependents of a service with deps: order that has been ready once are not skipped when a later start of it fails
 
 REASON is one of ``exit N``, ``killed by SIGNAME``, ``killed by SIGNAME (core dumped)``, ``timed out and was killed`` or ``closed its notify fd before reporting ready``
 
@@ -358,7 +362,7 @@ each start runs ``/bin/bash -c SCRIPT NAME``, where SCRIPT is the file as stored
 - an empty signal mask and the default disposition for every signal
 - working directory ``/`` and umask 022
 - RLIMIT_NOFILE of 1024 soft and 524288 hard, or ninit's hard limit if that is lower
-- oom_score_adj 0. ninit itself runs at -1000
+- the oom_score_adj ninit was started with, normally 0. with ``--enable-container`` 0, and ninit itself runs at -1000
 - uid 0, gid 0 and every capability
 
 /etc/locale.conf is read once at boot. it holds ``NAME=value`` lines for LANG and the ``LC_*`` variables, with optionally quoted values made of letters, digits, ``_``, ``.``, ``-`` and ``@``, and ``#`` comments. a later assignment overrides an earlier one. an invalid line is skipped with a warning. without the file, or with no locale variable in it, services get ``LANG=C.UTF-8`` and ninitctl init warns
@@ -630,7 +634,7 @@ ninit performs, in order:
 4. mount each filesystem below that is not already mounted, creating the mount point. a failure is logged as a warning
 5. create the links /dev/fd, /dev/stdin, /dev/stdout and /dev/stderr, and /dev/core if /proc/kcore exists
 6. create /sys/fs/cgroup/ninit.services, or fall back to process groups
-7. set its own oom_score_adj to -1000
+7. with ``--enable-container``, set its own oom_score_adj to -1000
 8. write its log to /dev/console
 9. raise its own RLIMIT_NOFILE
 10. read /etc/locale.conf
@@ -734,12 +738,14 @@ skipped   will not start because a prerequisite failed or went down
 
 - an operation belongs to the service. closing the client does not cancel it
 - a service accepts one operation at a time. a second is refused with ``NAME is busy``
-- ``start`` is refused if the service is running or its previous instance has not exited
+- ``start`` is refused if the service is running or its previous instance has not exited. in the second case the service is left pending and starts once that instance has exited
 - ``start`` is refused with ``waiting on a prerequisite`` if a prerequisite is not up. the service is left pending and starts when its prerequisites are up. a service that was up goes down
 - ``start`` on a oneshot that has completed runs it again
 - ``stop`` on a oneshot that has completed signals the processes it left in its cgroup, and the oneshot goes down once the cgroup is empty. with none left it is ``already stopped`` and goes down at once
 - ``start`` reports failure if the service is neither ready nor failed within start-timeout plus 2 s
+- ``start`` fails with ``exited after it became ready`` if a daemon without restart: always is down again before the reply
 - ``stop`` reports failure if the service has not stopped 2 s after SIGKILL
+- ``stop`` on a service that is starting ends the start. start-timeout no longer applies to it, a failed attempt is not retried, and it is pending once it has stopped
 - ``stop`` does not stop dependents. what they may do while the service is down is set by its deps, see `3.5`_
 - a held service is not restarted, not started when its prerequisites come up, and not started by ``resume``
 - targets have no process and cannot be started, stopped or restarted
@@ -787,7 +793,7 @@ SIGUSR2          power off
 2. stop the services in reverse dependency order across the whole graph. a service is sent SIGTERM once every service that depends on it has stopped, and SIGKILL after its stop-timeout. independent branches stop in parallel. this step ends after 30 s regardless
 3. send SIGTERM to every process, then SIGCONT so that a stopped process acts on it, and wait up to 5 s for all of them to exit
 4. send SIGKILL to what remains and wait up to 2 s
-5. run ``hwclock --systohc --utc``, or ``hwclock --systohc --localtime`` if the third line of /etc/adjtime is LOCAL, killing it after 5 s. an hwclock that fails is logged as a warning, a missing one is not. it runs with no signal blocked, default signal dispositions, oom_score_adj 0 and umask 022
+5. run ``hwclock --systohc --utc``, or ``hwclock --systohc --localtime`` if the third line of /etc/adjtime is LOCAL, killing it after 5 s. an hwclock that fails is logged as a warning, a missing one is not. it runs with no signal blocked, default signal dispositions, the oom_score_adj of a service and umask 022
 6. swapoff every active swap area
 7. remove the control socket
 8. sync, then remount every filesystem read-only, most recently mounted first. a filesystem that stays writable is unmounted. if that fails, it is synced and remounted or unmounted once more, and otherwise detached. ``/`` is remounted read-only last

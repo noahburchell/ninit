@@ -241,11 +241,11 @@ static void test_sim_restart_backoff(void) {
 		for(int k = 0; k < 200 && !t_spawn; k++) {
 			fake_ms += 5;
 			sim_step();
-			if(!t_kill && runs[i].timedout) {
+			if(!t_kill && runs[i].pid <= 0) {
 				t_kill = fake_ms;
 			}
 
-			if(t_kill && n_kids > forks + 0 && runs[i].pid > 0 && !runs[i].timedout) {
+			if(t_kill && n_kids > forks + 0 && runs[i].pid > 0) {
 				t_spawn = fake_ms;
 			}
 		}
@@ -448,6 +448,272 @@ static void test_sim_order_target(void) {
 	ok(inv_ok("order target"), "the counters agree");
 }
 
+// a deps:order target that was skipped comes back with its prerequisite, before or after a resume
+static void test_sim_order_target_skipped(void) {
+	static const struct gb_svc sv[] = {
+		GB_DAEMON("a", "x"),
+		{ .name = "t", .type = NG_TYPE_TARGET, .onfail = GB_DEFAULT, .pol = { .pflags = NG_PF_ORDER_ONLY } },
+		GB_ONESHOT("o", "x"),
+	};
+	static const struct gb_edge e[] = { { 0, 1 }, { 1, 2 } };
+
+	for(int resume = 0; resume < 2; resume++) {
+		sim_load(sv, 3, e, 2);
+		sim_ready(svc_by("a"));
+		sim_ready(svc_by("o"));
+		sim_exit_svc(svc_by("a"), 1 << 8);
+		is_str(st_of("t"), "skipped", "an order target is skipped once its prerequisite is gone for good");
+		if(resume) {
+			has_str(sim_ctl("resume"), "+ resuming 1 service, 0 started\n", "resume returns it to pending");
+			is_str(st_of("t"), "pending", "where it waits for its prerequisite");
+		}
+
+		is_str(sim_ctl("start a"), "+ a up\n", "the prerequisite starts again");
+		is_str(st_of("t"), "up", resume ? "and the resumed target is up" : "and the skipped target is up");
+		ok(inv_ok("order target skipped"), "the counters agree");
+	}
+}
+
+// a process SIGKILL has not ended yet keeps a resumed service pending, its exit starts the service
+static void test_sim_resume_stale(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "x", .type = NG_TYPE_ONESHOT, .onfail = GB_DEFAULT, .script = "x", .pol = { .start_ms = 100 } },
+	};
+	uint32_t x;
+
+	sim_load(sv, 1, NULL, 0);
+	x = svc_by("x");
+	kid_main(x)->stubborn = 1;
+	sim_advance(200);
+	is_str(st_of("x"), "failed", "a start that timed out has failed");
+	ok(runs[x].stale_pid != 0, "its process has not exited");
+	has_str(sim_ctl("resume"), "+ resuming 1 service, 0 started\n", "resume cannot start it yet");
+	is_str(st_of("x"), "pending", "it is pending");
+	kids_finish();
+	sim_step();
+	is_str(st_of("x"), "starting", "and starts once the process has exited");
+	ok(inv_ok("resume stale"), "the counters agree");
+}
+
+// a stop ends the start it interrupts, the start-timeout does not turn it into a failure
+static void test_sim_stop_start_timeout(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "x", .type = NG_TYPE_ONESHOT, .onfail = GB_DEFAULT, .script = "x", .pol = { .start_ms = 600, .stop_ms = 400 } },
+		GB_ONESHOT("y", "x"),
+	};
+	static const struct gb_edge e[] = { { 0, 1 } };
+
+	sim_load(sv, 2, e, 1);
+	kid_main(svc_by("x"))->ignore_term = 1;
+	sim_advance(400);
+	logcap_begin();
+	is_str(sim_ctl("stop x"), "+ x stopped after SIGKILL\n", "a stop that outlasts the start-timeout runs its stop-timeout");
+	is_str(st_of("x"), "pending", "the service is pending, not failed");
+	is_str(st_of("y"), "pending", "and its dependent is not skipped");
+	ok(!strstr(logcap_text(), "timed out"), "no start timeout is logged");
+	ok(inv_ok("stop during start"), "the counters agree");
+}
+
+// SIGTERM ends a child before its execve, the exec pipe closing then is not readiness
+static void test_sim_stop_before_exec(void) {
+	static const struct gb_svc sv[] = {
+		GB_DAEMON("d", "x"),
+		GB_ONESHOT("o", "x"),
+	};
+	static const struct gb_edge e[] = { { 0, 1 } };
+
+	sim_load(sv, 2, e, 1);
+	logcap_begin();
+	is_str(sim_ctl("stop d"), "+ d stopped\n", "a daemon is stopped before its shell execs");
+	is_str(st_of("d"), "pending", "it is pending");
+	is_str(st_of("o"), "pending", "and its dependent was never started");
+	ok(!strstr(logcap_text(), "DONE > d"), "the daemon is not logged as ready");
+	ok(inv_ok("stop before exec"), "the counters agree");
+}
+
+// a daemon that closes its notify fd while it is being stopped keeps its stop-timeout
+static void test_sim_stop_closes_notify(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "d", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .notify = 3, .script = "x", .pol = { .stop_ms = 400 } },
+	};
+	struct sim_child* c;
+
+	sim_load(sv, 1, NULL, 0);
+	c = kid_main(svc_by("d"));
+	c->ignore_term = 1;
+	close(c->ntf_w);
+	c->ntf_w = -1;
+	is_str(sim_ctl("stop d"), "+ d stopped after SIGKILL\n", "SIGKILL waits for the stop-timeout");
+	is_str(st_of("d"), "pending", "the daemon is pending");
+	ok(inv_ok("stop closes notify"), "the counters agree");
+}
+
+// a oneshot that is run again stays up until a failed prerequisite skips it
+static void test_sim_skip_rerun(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "a", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .notify = 3, .script = "x", .pol = { .start_ms = 100, .start_tries = 1 } },
+		{ .name = "o", .type = NG_TYPE_ONESHOT, .onfail = GB_DEFAULT, .script = "x", .pol = { .start_tries = 2, .retry_ms = 60000 } },
+	};
+	static const struct gb_edge e[] = { { 0, 1 } };
+	uint32_t o;
+
+	sim_load(sv, 2, e, 1);
+	o = svc_by("o");
+	sim_ready(svc_by("a"));
+	sim_ready(o);
+	sim_ctl("start o");
+	is_str(st_of("o"), "starting", "a completed oneshot is run again");
+	ok(up[o], "and stays up for its dependents meanwhile");
+	sim_exit_svc(o, 1 << 8);
+	ok(runs[o].restart_at != 0, "its first attempt fails and a retry is pending");
+	is_str(sim_ctl("stop a"), "+ a stopped\n", "its prerequisite stops");
+	is_str(sim_ctl("start a"), "- a failed\n", "and fails to start again");
+	is_str(st_of("o"), "skipped", "the oneshot is skipped");
+	ok(!up[o], "and no longer up");
+	ok(inv_ok("skip rerun"), "the counters agree");
+}
+
+// a deps:order service that was ready once keeps its dependents when a later start of it fails,
+// as it does when it exits
+static void test_sim_order_failed_start(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "a", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .notify = 3, .script = "x", .pol = { .start_ms = 100, .start_tries = 1, .pflags = NG_PF_ORDER_ONLY } },
+		{ .name = "c", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .notify = 3, .script = "x" },
+		GB_ONESHOT("b", "x"),
+	};
+	static const struct gb_edge e[] = { { 0, 2 }, { 1, 2 } };
+
+	sim_load(sv, 3, e, 2);
+	sim_ready(svc_by("a"));
+	is_str(sim_ctl("stop a"), "+ a stopped\n", "a deps:order service that was ready stops");
+	is_str(sim_ctl("start a"), "- a failed\n", "and fails to start again");
+	is_str(st_of("b"), "pending", "its dependent is not skipped");
+	sim_ready(svc_by("c"));
+	is_str(st_of("b"), "starting", "and starts once its other prerequisite is up");
+	ok(inv_ok("order failed start"), "the counters agree");
+
+	sim_load(sv, 3, e, 2);
+	sim_advance(200);
+	is_str(st_of("a"), "failed", "one that never became ready fails");
+	is_str(st_of("b"), "skipped", "and its dependent is skipped");
+	ok(inv_ok("order first start"), "the counters agree");
+}
+
+// a daemon that reports ready and exits at once is down before start is answered,
+// the answer says so and does not wait for the deadline
+static void test_sim_start_ready_exit(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "d", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .notify = 3, .script = "x", .pol = { .start_ms = 60000 } },
+		{ .name = "r", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .restart = 1, .notify = 3, .script = "x", .pol = { .start_ms = 60000 } },
+	};
+	struct sim_child* c;
+	long long t0;
+	uint32_t d, r;
+	int fd;
+
+	sim_load(sv, 2, NULL, 0);
+	d = svc_by("d");
+	r = svc_by("r");
+	sim_ready(d);
+	sim_ready(r);
+	sim_ctl("stop d");
+	sim_ctl("stop r");
+
+	fd = sim_ctl_send("start d");
+	c = kid_main(d);
+	(void)!write(c->ntf_w, "\n", 1);
+	kid_die(c, 0);
+	t0 = fake_ms;
+	is_str(sim_ctl_reply(fd), "- d exited after it became ready\n", "start reports a daemon that was ready and is gone");
+	ok(fake_ms - t0 < 1000, "without waiting for the start deadline (%lld ms)", fake_ms - t0);
+	is_str(st_of("d"), "down", "the daemon is down");
+
+	fd = sim_ctl_send("start r");
+	c = kid_main(r);
+	(void)!write(c->ntf_w, "\n", 1);
+	kid_die(c, 0);
+	sim_advance(150);
+	sim_ready(r);
+	is_str(sim_ctl_reply(fd), "+ r up\n", "start waits for a daemon with restart to come up again");
+	ok(inv_ok("start ready exit"), "the counters agree");
+}
+
+// a stop that gave up on a process SIGKILL has not ended leaves nothing starting once it exits,
+// and a start refused meanwhile goes ahead then
+static void test_sim_stale_after_stop(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "x", .type = NG_TYPE_ONESHOT, .onfail = GB_DEFAULT, .script = "x", .pol = { .start_ms = 100, .stop_ms = 100, .start_tries = 3, .retry_ms = 60000 } },
+	};
+	static const struct gb_svc dv[] = {
+		{ .name = "d", .type = NG_TYPE_DAEMON, .onfail = GB_DEFAULT, .restart = 1, .notify = 3, .script = "x", .pol = { .start_ms = 100, .stop_ms = 100 } },
+	};
+	uint32_t x, d;
+
+	for(int again = 0; again < 2; again++) {
+		sim_load(sv, 1, NULL, 0);
+		x = svc_by("x");
+		kid_main(x)->stubborn = 1;
+		sim_advance(200);
+		ok(runs[x].stale_pid && runs[x].restart_at, "a start that timed out waits for its process before the retry");
+		is_str(sim_ctl("stop x"), "- x did not stop after SIGKILL\n", "a stop gives up on the process");
+		is_str(st_of("x"), "starting", "the service is still starting");
+		if(again) {
+			is_str(sim_ctl("start x"), "- x its previous instance has not exited\n", "a start is refused meanwhile");
+			is_str(st_of("x"), "pending", "and leaves the service pending");
+		}
+
+		kids_finish();
+		sim_step();
+		is_str(st_of("x"), again ? "starting" : "pending", again ? "the start goes ahead once the process exits" : "it is pending once the process exits");
+		ok(again ? runs[x].pid > 0 : runs[x].pid == 0, again ? "with a new process" : "with no process");
+		ok(inv_ok("stale after stop"), "the counters agree");
+	}
+
+	sim_load(dv, 1, NULL, 0);
+	d = svc_by("d");
+	sim_ready(d);
+	sim_exit_svc(d, 1 << 8);
+	sim_advance(150);
+	kid_main(d)->stubborn = 1;
+	sim_advance(200);
+	ok(runs[d].stale_pid != 0, "a respawned daemon that timed out has a process that has not exited");
+	is_str(sim_ctl("stop d"), "- d did not stop after SIGKILL\n", "a stop gives up on it");
+	is_str(sim_ctl("start d"), "- d its previous instance has not exited\n", "and a start is refused");
+	is_str(st_of("d"), "pending", "which leaves the daemon pending");
+	kids_finish();
+	sim_step();
+	ok(runs[d].pid > 0, "the daemon is started once the process exits");
+	ok(inv_ok("stale restart daemon"), "the counters agree");
+}
+
+// a stop between start attempts leaves nothing starting, even when what the last attempt left
+// in the cgroup does not die
+static void test_sim_stop_leftover(void) {
+	static const struct gb_svc sv[] = {
+		{ .name = "x", .type = NG_TYPE_ONESHOT, .onfail = GB_DEFAULT, .script = "x", .pol = { .stop_ms = 100, .start_tries = 3, .retry_ms = 60000 } },
+	};
+	struct sim_child* h;
+	uint32_t x;
+
+	sim_load_in(sv, 1, NULL, 0, true);
+	x = svc_by("x");
+	h = kid_helper(x, false);
+	if(!h) {
+		abort();
+	}
+
+	h->ignore_term = 1;
+	h->stubborn = 1;
+	sim_exit_svc(x, 1 << 8);
+	ok(runs[x].restart_at && cgroup_populated(x) == 1, "a failed attempt leaves a process in the cgroup and a retry pending");
+	is_str(sim_ctl("stop x"), "- x did not stop after SIGKILL\n", "a stop cannot empty the cgroup");
+	is_str(st_of("x"), "pending", "the service is pending, not starting");
+	ok(inv_ok("stop leftover"), "the counters agree");
+	kids_finish();
+	sim_step();
+	has_str(sim_ctl("status x"), ". x pending stopped pid 0\n", "and stays held once the cgroup is empty");
+}
+
 // the reply buffer never splits a status line, whatever the length of the name
 static void test_sim_status_long(void) {
 	enum {
@@ -496,6 +762,16 @@ int main(void) {
 	test_sim_retry_prereq();
 	test_sim_stop_in_backoff();
 	test_sim_order_target();
+	test_sim_order_target_skipped();
+	test_sim_resume_stale();
+	test_sim_stop_start_timeout();
+	test_sim_stop_before_exec();
+	test_sim_stop_closes_notify();
+	test_sim_skip_rerun();
+	test_sim_order_failed_start();
+	test_sim_start_ready_exit();
+	test_sim_stale_after_stop();
+	test_sim_stop_leftover();
 	test_sim_status_long();
 	sim_reset();
 

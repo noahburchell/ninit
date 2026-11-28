@@ -36,7 +36,11 @@ done
 log_has "boot: 7 of 7 services up in" "the boot summary counts every service up"
 
 is "$(cat /proc/1/comm)" ninit "pid 1 is ninit"
-is "$(cat /proc/1/oom_score_adj)" -1000 "pid 1 is exempt from the oom killer"
+if [ -n "$T_CONTAINER" ]; then
+	is "$(cat /proc/1/oom_score_adj)" -1000 "pid 1 built for a container is off the oom victim list"
+else
+	is "$(cat /proc/1/oom_score_adj)" 0 "pid 1 leaves its oom_score_adj alone"
+fi
 nofile=$(awk '/^Max open files/ { print $4 }' /proc/1/limits)
 ok $((nofile < 16640)) "pid 1 raised its own descriptor limit ($nofile)"
 

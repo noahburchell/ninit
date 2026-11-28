@@ -165,10 +165,13 @@ static void svc_release(uint32_t i) {
 			if(ng_svcs(map)[d].type == NG_TYPE_TARGET) {
 				// a deps:order target stays released while it is down
 				if(released[d]) {
-					if(state[d] == NG_ST_DONE) {
-						svc_set_up(d, true);
+					// skipped, or pending again after a resume
+					if(state[d] != NG_ST_DONE) {
+						svc_mark_done(d);
+						log_done("%s", ng_name(map, d));
 					}
 
+					svc_set_up(d, true);
 					continue;
 				}
 
@@ -261,6 +264,8 @@ static void skipped_note(uint32_t i, uint32_t skipped, uint32_t undone, uint32_t
 		if(state[d] == NG_ST_SKIPPED && runs[d].restart_at) {
 			runs[d].restart_at = 0;
 			runs[d].stale_hold = 0;
+			// a oneshot that was being run again stayed up for its dependents until now
+			go_down(d);
 			maybe_free(d);
 		}
 
@@ -289,7 +294,7 @@ void poison(uint32_t i) {
 	}
 
 	go_down(i);
-	skipped = fail_poison(map, i, state, up, runs, &undone, &waiting);
+	skipped = fail_poison(map, i, state, up, released, runs, &undone, &waiting);
 	skipped_note(i, skipped, undone, waiting);
 }
 
@@ -301,6 +306,6 @@ void poison_deps(uint32_t i) {
 		return;
 	}
 
-	skipped = fail_poison_deps(map, i, state, up, runs, &undone, &waiting);
+	skipped = fail_poison_deps(map, i, state, up, released, runs, &undone, &waiting);
 	skipped_note(i, skipped, undone, waiting);
 }

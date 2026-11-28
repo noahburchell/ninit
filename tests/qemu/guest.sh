@@ -19,6 +19,9 @@ t_bytes=0
 T_SCALE=
 { read -r T_SCALE </t/scale; } 2>/dev/null
 T_SCALE=${T_SCALE:-1}
+# set when ninit was configured with --enable-container
+T_CONTAINER=
+[ -e /t/container ] && T_CONTAINER=1
 
 t_emit() {
 	local LC_ALL=C line="$*"

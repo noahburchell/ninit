@@ -386,8 +386,17 @@ of 1024, hard limit 524288 or that of
 .BR ninit ,
 whichever is lower
 .IP \(bu 2
+the
 .I oom_score_adj
-0
+.B ninit
+was started with, normally 0.
+when
+.B ninit
+is built with
+.B \-\-enable\-container
+it is 0, and
+.B ninit
+itself runs at \-1000
 .IP \(bu 2
 user and group 0 and every capability
 .PP

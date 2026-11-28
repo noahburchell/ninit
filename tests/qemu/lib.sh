@@ -45,6 +45,9 @@ q_require() {
 	# a quiet build keeps NOTE, DONE and WAIT lines and the welcome off the console
 	Q_QUIET=
 	grep -q '^#define NINIT_QUIET' "$top_builddir/config.h" 2>/dev/null && Q_QUIET=1
+	# a build for a container runs pid 1 at oom_score_adj -1000, the guest reads which from /t/container
+	Q_CONTAINER=
+	grep -q '^#define NINIT_CONTAINER' "$top_builddir/config.h" 2>/dev/null && Q_CONTAINER=1
 	mkdir -p "$Q_DIR"
 	q_base || t_bail "cannot build the base initramfs"
 	q_tcg_check || t_skip_all "under tcg the guest cannot execute this host's binaries, make /dev/kvm usable or build the host without -march=native"
@@ -236,6 +239,9 @@ q_start() {
 	local args
 	[ -e "$Q/root/etc/ninit.d/depgraph" ] || [ -n "$Q_NOGRAPH" ] || q_graph || return 1
 	printf '%s\n' "$Q_SCALE" >"$Q/root/t/scale"
+	if [ -n "$Q_CONTAINER" ]; then
+		: >"$Q/root/t/container"
+	fi
 	(cd "$Q/root" && find . -mindepth 1 | LC_ALL=C sort |
 		"$Q_BUSYBOX" cpio -o -H newc -R 0:0 >"$Q/scen.cpio" 2>/dev/null)
 	cat "$Q_DIR/base.cpio" "$Q/scen.cpio" >"$Q/initrd"

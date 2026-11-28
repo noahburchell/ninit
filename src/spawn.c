@@ -273,7 +273,6 @@ int launch(uint32_t i) {
 	r->tail_len = 0;
 	r->line_len = 0;
 	r->hup = 0;
-	r->timedout = 0;
 	// set once there is a process, a launch that fails has nothing to time out
 	r->starting = 0;
 	// a daemon that reports nothing is at least held until the shell execs

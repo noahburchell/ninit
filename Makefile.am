@@ -170,6 +170,7 @@ unit_tests = \
 	tests/unit/t-logging-quiet \
 	tests/unit/t-fail \
 	tests/unit/t-fail-sulogin \
+	tests/unit/t-fail-container \
 	tests/unit/t-ninit-shutdown \
 	tests/unit/t-build \
 	tests/unit/t-compact \
@@ -229,6 +230,8 @@ tests_unit_t_fail_SOURCES = tests/unit/t-fail.c src/logging.c src/ngraph.c $(uni
 tests_unit_t_fail_sulogin_SOURCES = $(tests_unit_t_fail_SOURCES)
 tests_unit_t_fail_sulogin_CPPFLAGS = $(AM_CPPFLAGS) -DNINIT_SULOGIN=1 \
 	-DNINIT_BUSYBOX='"/bin/busybox"'
+tests_unit_t_fail_container_SOURCES = $(tests_unit_t_fail_SOURCES)
+tests_unit_t_fail_container_CPPFLAGS = $(AM_CPPFLAGS) -DNINIT_CONTAINER=1
 tests_unit_t_ninit_shutdown_SOURCES = tests/unit/t-ninit-shutdown.c $(unit_headers)
 tests_unit_t_build_SOURCES = tests/unit/t-build.c src/ngraph.c $(unit_headers)
 tests_unit_t_compact_SOURCES = tests/unit/t-compact.c $(ninitctl_parser) src/ngraph.c $(unit_headers)

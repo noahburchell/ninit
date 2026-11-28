@@ -5,7 +5,7 @@
 #include "sim.h"
 
 static void random_graph(struct gb_svc* sv, uint32_t* n, struct gb_edge* e, uint32_t* m) {
-	static char names[16][8];
+	static char names[16][12];
 	uint32_t roots, k;
 
 	*n = 3 + tap_below(10);
@@ -78,6 +78,69 @@ static void trace_states(void) {
 	putchar('\n');
 }
 
+// every request is answered within the longest stop followed by the longest start
+static int answered(const char* reply) {
+	return !strncmp(reply, "+ ", 2) || !strncmp(reply, "- ", 2) || strstr(reply, "\n+ ") || strstr(reply, "\n- ");
+}
+
+// what a real system does to a service and the plain events never do
+static void rare_event(uint32_t i, uint32_t act) {
+	struct sim_child* c = kid_svc(i);
+	struct sim_child* h;
+
+	switch(act) {
+		case 0:
+			// the notify fd closes with nothing written
+			if(c && c->ntf_w >= 0 && ng_notify(map, i)) {
+				close(c->ntf_w);
+				c->ntf_w = -1;
+			}
+
+			break;
+		case 1:
+			// the exec fails
+			if(c && c->ntf_w >= 0 && runs[i].ntf_exec && runs[i].starting) {
+				(void)!write(c->ntf_w, "x", 1);
+				kid_die(c, 127 << 8);
+			}
+
+			break;
+		case 2:
+			h = kid_helper(i, tap_below(2));
+			if(h) {
+				h->ignore_term = !tap_below(3);
+				h->stubborn = !tap_below(6);
+			}
+
+			return;
+		case 3:
+			for(int k = 0; k < n_kids; k++) {
+				if(kids[k].alive && kids[k].helper && kids[k].cg == (int)i) {
+					kid_die(&kids[k], 0);
+				}
+			}
+
+			break;
+		case 4:
+			if(c) {
+				c->stubborn = 1;
+			}
+
+			return;
+		case 5:
+			kids_finish();
+			break;
+		case 6:
+			sim_fork_fail = !sim_fork_fail && !tap_below(3);
+			return;
+		default:
+			sim_advance(tap_below(3000));
+			return;
+	}
+
+	sim_step();
+}
+
 static void test_sim_fuzz(void) {
 	static const char* const verbs[] = { "start", "stop", "restart", "status", "resume" };
 	struct gb_svc sv[16];
@@ -86,6 +149,11 @@ static void test_sim_fuzz(void) {
 	int bad = 0, graphs = 3000, steps = 400;
 
 	const char* only = getenv("NINIT_SIM_SEED");
+	const char* more = getenv("NINIT_SIM_GRAPHS");
+
+	if(more) {
+		graphs = atoi(more);
+	}
 
 	if(only) {
 		tap_rng_state = strtoull(only, NULL, 0);
@@ -95,10 +163,15 @@ static void test_sim_fuzz(void) {
 
 	for(int g = 0; g < graphs && !bad; g++) {
 		uint64_t seed = tap_rng_state;
+		uint32_t cg, acts;
 
 		random_graph(sv, &n, e, &m);
-		sim_load(sv, n, e, m);
+		cg = tap_below(2);
+		// one graph in four sees only the plain events
+		acts = tap_below(4) ? 16 : 8;
+		sim_load_in(sv, n, e, m, cg);
 		if(sim_trace) {
+			printf("# cgroups %u, %u kinds of event\n", cg, acts);
 			for(uint32_t k = 0; k < n; k++) {
 				printf("# svc %s type %s restart %d notify %d onfail %d tries %d order %d\n",
 				       sv[k].name, ng_typename(sv[k].type), sv[k].restart, sv[k].notify,
@@ -108,7 +181,7 @@ static void test_sim_fuzz(void) {
 
 		for(int s = 0; s < steps && !bad; s++) {
 			uint32_t i = tap_below(n);
-			uint32_t act = tap_below(8);
+			uint32_t act = tap_below(acts);
 			const char* why;
 
 			if(sim_trace) {
@@ -138,7 +211,12 @@ static void test_sim_fuzz(void) {
 						printf("#   request %s\n", req);
 					}
 
-					sim_ctl(req);
+					if(!answered(sim_ctl(req))) {
+						tap_diag("graph %d (seed %#llx) step %d: no final line for '%s'", g,
+							 (unsigned long long)seed, s, req);
+						bad = 1;
+					}
+
 					break;
 				}
 
@@ -152,8 +230,12 @@ static void test_sim_fuzz(void) {
 					break;
 				}
 
-				default:
+				case 6:
+				case 7:
 					sim_advance(tap_below(800));
+					break;
+				default:
+					rare_event(i, act - 8);
 			}
 
 			trace_states();
@@ -165,7 +247,7 @@ static void test_sim_fuzz(void) {
 		}
 	}
 
-	ok(!bad, "%d random graphs, %d random events each, keep the counters consistent", graphs, steps);
+	ok(!bad, "%d random graphs, %d random events each, keep every invariant", graphs, steps);
 }
 
 int main(void) {

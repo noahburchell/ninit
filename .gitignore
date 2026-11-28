@@ -11,6 +11,7 @@
 /tests/unit/t-logging-quiet
 /tests/unit/t-fail
 /tests/unit/t-fail-sulogin
+/tests/unit/t-fail-container
 /tests/unit/t-ninit-shutdown
 /tests/unit/t-build
 /tests/unit/t-compact

@@ -32,7 +32,6 @@ struct run {
 
 	uint8_t   attempt;
 	uint8_t   hup;
-	uint8_t   timedout;
 	uint8_t   starting;
 	uint8_t   ntf_exec;
 	uint8_t   op;
@@ -41,6 +40,10 @@ struct run {
 	uint16_t  line_len;
 	int64_t   started;
 	int64_t   op_at;
-	char      tail[TAIL_CAP];
-	char      line[LINE_CAP];
+};
+
+// the last output of a service and its unfinished line, mapped apart from struct run by start_graph
+struct run_out {
+	char tail[TAIL_CAP];
+	char line[LINE_CAP];
 };

@@ -178,7 +178,13 @@ reset its start attempts and restart delay, and start it.
 the command returns when the service is ready or has failed, and fails if neither happens within its
 .B start-timeout
 plus 2 s.
+it fails with
+.B exited after it became ready
+if a daemon without
+.B restart: always
+is down again before the reply.
 it is refused if the service is running or its previous instance has not exited.
+in the second case the service is left pending and starts once that instance has exited.
 if a prerequisite is not up it is refused, and the service is left pending to start when its prerequisites are up.
 a oneshot that has completed is run again
 .TP
@@ -194,6 +200,9 @@ when its
 expires.
 the command returns when the service has stopped, and fails if it has not stopped 2 s after
 .BR SIGKILL .
+a service that is starting no longer has a
+.BR start-timeout ,
+and is pending once it has stopped.
 dependents are not stopped
 .TP
 .B restart

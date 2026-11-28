@@ -57,6 +57,8 @@ a `ninit` built with asan, by `--enable-debug` or `-fsanitize=address` in `CFLAG
 
 `emergency.test` runs its sulogin and busybox shell scenarios only in a build configured with `--with-sulogin` and `--with-busybox` and skips them in any other
 
+`boot.test` expects pid 1 at `oom_score_adj` -1000 in a build configured with `--enable-container` and at 0 in any other. the checks that a service, the emergency shell and hwclock run at 0 hold in both
+
 each boot leaves `console.log` (the serial console without colour), `tap.log` (the guest's results), `initrd` and `init.err` in its scratch directory
 
 ### guest layout

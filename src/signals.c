@@ -118,7 +118,8 @@ void check_timeouts(void) {
 		uint32_t i = live[k];
 		struct run* r = &runs[i];
 
-		if(!r->starting || r->timedout
+		// a stop has its own deadline, the start it interrupts no longer has one
+		if(!r->starting || want[i]
 		   || now - r->started < (int64_t)ng_start_ms(map, i)) {
 			k++;
 			continue;
@@ -133,9 +134,8 @@ void check_timeouts(void) {
 			}
 		}
 
-		if(r->starting && !r->timedout) {
+		if(r->starting) {
 			log_err("%s: start timed out after %u ms", ng_name(map, i), ng_start_ms(map, i));
-			r->timedout = 1;
 			if(state[i] == NG_ST_RUNNING) {
 				service_failed(i, FAIL_ST_TIMEOUT);
 			} else {

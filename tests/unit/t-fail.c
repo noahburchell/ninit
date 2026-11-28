@@ -248,7 +248,7 @@ static void test_poison(void) {
 	memset(st, NG_ST_PENDING, sizeof(st));
 	memset(up, 0, sizeof(up));
 	st[0] = NG_ST_RUNNING;
-	n = fail_poison(g.map, 0, st, up, NULL, &undone, &waiting);
+	n = fail_poison(g.map, 0, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 4, "a failed root skips its four pending dependents");
 	is_int(undone, 0, "none of them had completed");
 	is_int(st[0], NG_ST_FAILED, "the service itself is failed");
@@ -261,7 +261,7 @@ static void test_poison(void) {
 	memset(up, 0, sizeof(up));
 	st[5] = NG_ST_RUNNING;
 	st[3] = NG_ST_DONE;
-	n = fail_poison(g.map, 0, st, up, NULL, &undone, &waiting);
+	n = fail_poison(g.map, 0, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 2, "pending b and d are skipped");
 	is_int(undone, 1, "a completed target that is down is undone");
 	is_int(st[3], NG_ST_SKIPPED, "the down target is skipped");
@@ -273,7 +273,7 @@ static void test_poison(void) {
 	up[2] = 1;
 	st[3] = NG_ST_DONE;
 	up[3] = 1;
-	n = fail_poison(g.map, 0, st, up, NULL, &undone, &waiting);
+	n = fail_poison(g.map, 0, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 1, "only e is pending behind a");
 	is_int(undone, 0, "an up target is not undone");
 	is_int(st[3], NG_ST_DONE, "an up target stays done");
@@ -282,19 +282,19 @@ static void test_poison(void) {
 	memset(st, NG_ST_PENDING, sizeof(st));
 	memset(up, 0, sizeof(up));
 	st[0] = NG_ST_DONE;
-	n = fail_poison_deps(g.map, 0, st, up, NULL, &undone, &waiting);
+	n = fail_poison_deps(g.map, 0, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 4, "a completed service that exits without restart skips its pending dependents");
 	is_int(st[0], NG_ST_DONE, "it stays done itself");
 
 	memset(st, NG_ST_DONE, sizeof(st));
 	memset(up, 1, sizeof(up));
-	n = fail_poison_deps(g.map, 0, st, up, NULL, &undone, &waiting);
+	n = fail_poison_deps(g.map, 0, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 0, "nothing is skipped when every dependent has started");
 	is_int(undone, 0, "and nothing is undone");
 
 	memset(st, NG_ST_PENDING, sizeof(st));
 	memset(up, 0, sizeof(up));
-	n = fail_poison_deps(g.map, 4, st, up, NULL, &undone, &waiting);
+	n = fail_poison_deps(g.map, 4, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 0, "a service without dependents skips nothing");
 
 	// a skipped service already counted is not counted again
@@ -302,7 +302,7 @@ static void test_poison(void) {
 	memset(up, 0, sizeof(up));
 	st[1] = NG_ST_FAILED;
 	st[5] = NG_ST_SKIPPED;
-	n = fail_poison(g.map, 0, st, up, NULL, &undone, &waiting);
+	n = fail_poison(g.map, 0, st, up, NULL, NULL, &undone, &waiting);
 	is_int(n, 3, "a dependent skipped before is not counted again");
 
 	// a start between attempts has no process, it is skipped with the pending ones
@@ -313,7 +313,7 @@ static void test_poison(void) {
 		memset(up, 0, sizeof(up));
 		st[5] = NG_ST_RUNNING;
 		rs[5].restart_at = 1;
-		n = fail_poison(g.map, 0, st, up, rs, &undone, &waiting);
+		n = fail_poison(g.map, 0, st, up, NULL, rs, &undone, &waiting);
 		is_int(n, 4, "a start waiting to retry is skipped with the pending dependents");
 		is_int(st[5], NG_ST_SKIPPED, "and marked skipped");
 		is_int(waiting, 1, "and counted as waiting");
@@ -321,10 +321,47 @@ static void test_poison(void) {
 		memset(st, NG_ST_PENDING, sizeof(st));
 		st[5] = NG_ST_RUNNING;
 		rs[5].pid = 7;
-		n = fail_poison(g.map, 0, st, up, rs, &undone, &waiting);
+		n = fail_poison(g.map, 0, st, up, NULL, rs, &undone, &waiting);
 		is_int(st[5], NG_ST_RUNNING, "one with a process of its own is not");
 		is_int(waiting, 0, "and not counted");
 	}
+
+	free(g.map);
+}
+
+// r(0) a(1) deps:order | b(2) <- a, c(3) <- r
+static void test_poison_order(void) {
+	static const struct gb_svc sv[] = {
+		GB_ONESHOT("r", ":"),
+		{ .name = "a", .type = NG_TYPE_ONESHOT, .onfail = GB_DEFAULT, .script = ":", .pol = { .pflags = NG_PF_ORDER_ONLY } },
+		GB_ONESHOT("b", ":"),
+		GB_ONESHOT("c", ":"),
+	};
+	static const struct gb_edge e[] = { { 1, 2 }, { 0, 3 } };
+	struct gb_img g = gb_build(sv, 4, e, 2);
+	uint8_t st[4], up[4] = { 0 }, rel[4] = { 0 };
+	uint32_t n, undone, waiting;
+
+	is_str(ng_verify(g.map, g.len), NULL, "order graph verifies");
+
+	memset(st, NG_ST_PENDING, sizeof(st));
+	st[1] = NG_ST_RUNNING;
+	n = fail_poison(g.map, 1, st, up, rel, NULL, &undone, &waiting);
+	is_int(n, 1, "a deps:order service that fails its first start skips its dependent");
+	is_int(st[2], NG_ST_SKIPPED, "which is marked skipped");
+
+	memset(st, NG_ST_PENDING, sizeof(st));
+	st[1] = NG_ST_RUNNING;
+	rel[1] = 1;
+	n = fail_poison(g.map, 1, st, up, rel, NULL, &undone, &waiting);
+	is_int(n, 0, "one that was ready once and fails a later start skips nothing");
+	is_int(st[1], NG_ST_FAILED, "it is failed itself");
+	is_int(st[2], NG_ST_PENDING, "and its dependent stays pending");
+
+	st[0] = NG_ST_RUNNING;
+	n = fail_poison(g.map, 0, st, up, rel, NULL, &undone, &waiting);
+	is_int(n, 1, "a later failure elsewhere skips its own dependent");
+	ok(st[3] == NG_ST_SKIPPED && st[2] == NG_ST_PENDING, "and still not the dependent of the deps:order service");
 
 	free(g.map);
 }
@@ -486,7 +523,11 @@ static void test_oom(void) {
 	n = read(fd, buf, sizeof(buf) - 1);
 	close(fd);
 	buf[n > 0 ? n : 0] = '\0';
+#ifdef NINIT_CONTAINER
 	is_str(buf, "-1000\n", "oom_score_adj is written");
+#else
+	is_str(buf, "", "oom_score_adj is left alone without --enable-container");
+#endif
 	oom_path = NULL;
 	ninit_oom_score_adj(STR("0\n"));
 	ok(1, "a missing oom_score_adj is ignored");
@@ -843,6 +884,7 @@ int main(void) {
 	logcap_quiet();
 	test_describe();
 	test_poison();
+	test_poison_order();
 	test_fail_service();
 	test_summary();
 	test_oom();

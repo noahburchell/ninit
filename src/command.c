@@ -64,10 +64,11 @@ static void svc_op_start(uint32_t i) {
 
 	want[i] = 0;
 	if(!svc_can_start(i, &why)) {
-		if(!shutting_down && r->pid <= 0 && !r->stale_pid) {
+		if(!shutting_down && r->pid <= 0) {
 			r->attempt = 0;
 			r->burst = 0;
-			// a pending service is started by its prerequisite, a timer would launch it as pending
+			// a pending service is started by its prerequisite or by the exit of its previous instance,
+			// a timer would launch it as pending
 			r->restart_at = 0;
 			go_down(i);
 			svc_mark_pending(i);
@@ -99,6 +100,12 @@ static void svc_op_stop(uint32_t i, bool restart) {
 	r->op_restart = restart;
 	if(!live_has(i)) {
 		live_add(i);
+	}
+
+	// between start attempts there is no process, and now no retry, so nothing is starting
+	if(r->pid <= 0 && !r->stale_pid && state[i] == NG_ST_RUNNING) {
+		go_down(i);
+		svc_mark_pending(i);
 	}
 
 	if(svc_gone(i)) {
@@ -133,10 +140,11 @@ void ctl_tick(void) {
 	for(k = 0; k < n_live;) {
 		uint32_t i = live[k];
 		struct run* r = &runs[i];
-		bool gone = svc_gone(i);
+		// svc_gone reads the cgroup, only a stop needs the answer
+		bool gone = (r->op == SVC_OP_TERM || r->op == SVC_OP_KILL) && svc_gone(i);
 
 		// a oneshot that left processes behind has no main process whose exit takes it down
-		if(gone && (r->op == SVC_OP_TERM || r->op == SVC_OP_KILL)) {
+		if(gone) {
 			go_down(i);
 			if(state[i] == NG_ST_RUNNING) {
 				svc_mark_pending(i);
@@ -190,6 +198,12 @@ void ctl_tick(void) {
 
 				if(state[i] == NG_ST_FAILED || state[i] == NG_ST_SKIPPED) {
 					svc_op_done(i, false, state_name(i));
+					break;
+				}
+
+				// ready and gone again between two ticks, with no restart to wait for
+				if(state[i] == NG_ST_DONE && r->pid <= 0 && !r->restart_at) {
+					svc_op_done(i, false, "exited after it became ready");
 					break;
 				}
 

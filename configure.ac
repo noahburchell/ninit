@@ -222,6 +222,13 @@ AC_ARG_ENABLE([quiet],
 AS_IF([test "x$enable_quiet" = xyes],
       [AC_DEFINE([NINIT_QUIET], [1], [Only print warnings and failures on the console.])])
 
+AC_ARG_ENABLE([container],
+  [AS_HELP_STRING([--enable-container],
+                  [keep ninit off the oom victim list as the init of a pid namespace])],
+  [], [enable_container=no])
+AS_IF([test "x$enable_container" = xyes],
+      [AC_DEFINE([NINIT_CONTAINER], [1], [Run at oom_score_adj -1000 and start everything else at 0.])])
+
 AC_ARG_WITH([sulogin],
   [AS_HELP_STRING([--with-sulogin], [run sulogin before the emergency shell])],
   [], [with_sulogin=no])
@@ -360,6 +367,7 @@ AC_MSG_NOTICE([
     hardened ........ $enable_hardened
     sanitisers ...... $enable_debug
     quiet boot ...... $enable_quiet
+    container init .. $enable_container
     sulogin ......... $with_sulogin
     busybox shell ... $with_busybox
     shutdown group .. $ninit_shutdown_priv

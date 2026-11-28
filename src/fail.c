@@ -144,8 +144,8 @@ static bool poison_take(const uint8_t* state, const uint8_t* up, const void* map
 }
 
 static uint32_t poison_spread(const void* map, uint8_t* restrict state, const uint8_t* restrict up,
-			      const struct run* rs, uint32_t from, uint32_t* restrict undone,
-			      uint32_t* restrict waiting) {
+			      const uint8_t* restrict released, const struct run* rs, uint32_t from,
+			      uint32_t* restrict undone, uint32_t* restrict waiting) {
 	const uint32_t* roff = ng_rdep_off(map);
 	const uint32_t* ridx = ng_rdep_idx(map);
 	uint32_t n = ((const struct ng_hdr*)map)->n_svc;
@@ -153,6 +153,11 @@ static uint32_t poison_spread(const void* map, uint8_t* restrict state, const ui
 
 	for(j = from; j < n; j++) {
 		if(state[j] != NG_ST_FAILED && state[j] != NG_ST_SKIPPED) {
+			continue;
+		}
+
+		// a deps:order service that was ready once keeps its dependents whatever becomes of it
+		if(released && released[j] && ng_order_only(map, j)) {
 			continue;
 		}
 
@@ -179,16 +184,18 @@ static uint32_t poison_spread(const void* map, uint8_t* restrict state, const ui
 
 // waiting counts the skipped services that were between start attempts
 uint32_t fail_poison(const void* map, uint32_t i, uint8_t* restrict state, const uint8_t* restrict up,
-		     const struct run* rs, uint32_t* restrict undone, uint32_t* restrict waiting) {
+		     const uint8_t* restrict released, const struct run* rs, uint32_t* restrict undone,
+		     uint32_t* restrict waiting) {
 	*undone = 0;
 	*waiting = 0;
 	state[i] = NG_ST_FAILED;
 
-	return poison_spread(map, state, up, rs, i, undone, waiting);
+	return poison_spread(map, state, up, released, rs, i, undone, waiting);
 }
 
 uint32_t fail_poison_deps(const void* map, uint32_t i, uint8_t* restrict state, const uint8_t* restrict up,
-			  const struct run* rs, uint32_t* restrict undone, uint32_t* restrict waiting) {
+			  const uint8_t* restrict released, const struct run* rs, uint32_t* restrict undone,
+			  uint32_t* restrict waiting) {
 	const uint32_t* roff = ng_rdep_off(map);
 	const uint32_t* ridx = ng_rdep_idx(map);
 	uint32_t k, count = 0;
@@ -216,7 +223,7 @@ uint32_t fail_poison_deps(const void* map, uint32_t i, uint8_t* restrict state, 
 		return 0;
 	}
 
-	return count + poison_spread(map, state, up, rs, i + 1, undone, waiting);
+	return count + poison_spread(map, state, up, released, rs, i + 1, undone, waiting);
 }
 
 #define EMERG_FAST_MS	 1000
@@ -253,7 +260,10 @@ static void cloexec_range(uint32_t lo, uint32_t hi) {
 	}
 }
 
+// the oom killer never picks the init of the machine, the init of a pid namespace it may,
+// so only a build for a container writes this
 void ninit_oom_score_adj(str v) {
+#ifdef NINIT_CONTAINER
 	int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
 
 	if(fd < 0) {
@@ -262,6 +272,9 @@ void ninit_oom_score_adj(str v) {
 
 	(void)!write(fd, v.p, v.n);
 	close(fd);
+#else
+	(void)v;
+#endif
 }
 
 void ninit_cloexec_except(int keep) {

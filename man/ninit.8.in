@@ -78,6 +78,8 @@ if
 .I /sys/fs/cgroup
 is not cgroup2 or the directory cannot be created, services are contained by process group only
 .IP 6. 4
+when built with
+.BR \-\-enable\-container ,
 sets its own
 .I oom_score_adj
 to \-1000
