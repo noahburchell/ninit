@@ -49,7 +49,7 @@ graph, depgraph  the compiled form of the service directory, /etc/ninit.d/depgra
 1.3 requirements
 ----------------
 
-- linux. configure rejects any other host
+- linux.
 - a c23 compiler, gcc 14 or later or clang 18 or later, and make
 - bash at /bin/bash, or the interpreter chosen with ``--with-shell``, when the first service starts
 - /bin/sh for the emergency shell
